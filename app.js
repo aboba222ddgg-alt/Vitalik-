@@ -1,4 +1,5 @@
 const $ = id => document.getElementById(id);
+let names = {};
 let token = localStorage.getItem('token'), me, chats = {}, current, ice, es, call;
 
 async function api(path, data) {
@@ -9,20 +10,29 @@ async function api(path, data) {
   return j;
 }
 const show = id => ['auth', 'home', 'chat'].forEach(s => $(s).hidden = s !== id);
-const title = c => c.group ? c.title : c.members.find(m => m !== me);
+const nameOf = m => names[m] || m;
+const title = c => c.group ? c.title : nameOf(c.members.find(m => m !== me));
 
+const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls, textContent: text });
 function renderList() {
-  $('list').replaceChildren(...Object.values(chats).sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0)).map(c => {
-    const b = document.createElement('button');
-    b.textContent = title(c) + (c.messages.length ? ' — ' + c.messages.at(-1).text.slice(0, 30) : '');
+  const q = $('search').value.trim().toLowerCase();
+  const list = Object.values(chats).filter(c => title(c).toLowerCase().includes(q))
+    .sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
+  $('list').replaceChildren(...list.map(c => {
+    const b = el('button', '', ''), name = title(c), last = c.messages.at(-1);
+    const av = el('i', 'av', name[0].toUpperCase()), mid = el('span', 'mid', '');
+    av.style.background = `hsl(${[...name].reduce((n, x) => n + x.charCodeAt(0) * 37, 0) % 360} 55% 48%)`;
+    mid.append(el('span', '', name), el('span', '', last ? last.text : 'Нет сообщений'));
+    b.append(av, mid, el('span', 'time', last ? new Date(last.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''));
     b.onclick = () => open_(c.id);
     return b;
   }));
 }
+$('search').oninput = renderList;
 function bubble(m) {
   const d = document.createElement('div'), s = document.createElement('small');
   d.className = 'm' + (m.from === me ? ' own' : '');
-  s.textContent = m.from + ' · ' + new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  s.textContent = nameOf(m.from) + ' · ' + new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   d.append(s, m.text);
   $('msgs').append(d);
   $('msgs').scrollTop = 1e9;
@@ -35,8 +45,8 @@ function open_(id) {
 }
 async function refresh() {
   const s = await api('state');
-  me = s.me; ice = s.ice; chats = Object.fromEntries(s.chats.map(c => [c.id, c]));
-  $('who').textContent = me; renderList();
+  me = s.me; ice = s.ice; names = s.names; chats = Object.fromEntries(s.chats.map(c => [c.id, c]));
+  $('who').textContent = nameOf(me); renderList();
   if (current) open_(current);
 }
 async function start() {
@@ -47,7 +57,7 @@ async function start() {
   es.onopen = () => refresh().catch(() => {}); // догрузить пропущенное после обрыва
   es.onmessage = e => {
     const v = JSON.parse(e.data);
-    if (v.type === 'chat') { chats[v.chat.id] = v.chat; renderList(); }
+    if (v.type === 'chat') { chats[v.chat.id] = v.chat; renderList(); refresh().catch(() => {}); }
     if (v.type === 'message' && chats[v.chat]) {
       chats[v.chat].messages.push(v.msg); renderList();
       if (current === v.chat) bubble(v.msg);
@@ -59,7 +69,7 @@ function logout() { localStorage.removeItem('token'); es?.close(); token = curre
 
 async function auth(register) {
   try {
-    const r = await api('auth', { name: $('name').value, pass: $('pass').value, invite: $('invite').value, register });
+    const r = await api('auth', { name: $('name').value, nick: $('nick').value, pass: $('pass').value, invite: $('invite').value, register });
     token = r.token; localStorage.setItem('token', token); start();
   } catch (e) { alert(e.message); }
 }
@@ -68,11 +78,11 @@ $('reg').onclick = () => auth(true);
 $('out').onclick = logout;
 $('back').onclick = () => { current = null; show('home'); };
 $('new').onclick = async () => {
-  const who = prompt('Имя собеседника (для группы — несколько через запятую)');
+  const who = prompt('Номер телефона собеседника (для группы — несколько через запятую)');
   if (!who) return;
   const members = who.split(',');
   const t = members.length > 1 ? prompt('Название группы') : '';
-  try { const { chat } = await api('chat', { members, title: t }); chats[chat.id] = chat; renderList(); open_(chat.id); }
+  try { const { chat } = await api('chat', { members, title: t }); chats[chat.id] = chat; await refresh(); open_(chat.id); }
   catch (e) { alert(e.message); }
 };
 async function sendMsg() {
@@ -130,8 +140,8 @@ $('accept').onclick = async () => {
 async function onSignal({ chat, from, data }) {
   if (data.kind === 'offer') {
     if (call) return signal(chat, { kind: 'end', id: data.id });
-    call = { id: data.id, chat, peer: from, offer: data.sdp, video: data.video, queue: [] };
-    ui((data.video ? 'Видеозвонок: ' : 'Звонок: ') + from, true);
+    call = { id: data.id, chat, peer: nameOf(from), offer: data.sdp, video: data.video, queue: [] };
+    ui((data.video ? 'Видеозвонок: ' : 'Звонок: ') + nameOf(from), true);
     navigator.vibrate?.([500, 300, 500]);
     return;
   }

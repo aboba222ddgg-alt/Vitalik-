@@ -20,6 +20,7 @@ const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/ja
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
 const body = req => new Promise((ok, no) => { let s = ''; req.on('data', d => { s += d; if (s.length > 100000) req.destroy(); });
   req.on('end', () => { try { const v = JSON.parse(s || '{}'); v && typeof v === 'object' ? ok(v) : no(); } catch { no(); } }); });
+const phone = v => { let d = String(v || '').replace(/[\s()+-]/g, ''); if (/^8\d{10}$/.test(d)) d = '7' + d.slice(1); return /^\d{10,15}$/.test(d) ? '+' + d : ''; };
 const chatsOf = me => Object.values(db.chats).filter(c => c.members.includes(me));
 const ice = () => { const l = [{ urls: 'stun:stun.l.google.com:19302' }];
   if (process.env.TURN_URL) l.push({ urls: process.env.TURN_URL, username: process.env.TURN_USER, credential: process.env.TURN_PASS });
@@ -35,16 +36,18 @@ http.createServer(async (req, res) => {
   try {
     const b = req.method === 'POST' ? await body(req) : {};
     if (url.pathname === '/api/auth' && req.method === 'POST') {
-      const name = String(b.name || '').trim().toLowerCase(), pass = String(b.pass || '');
-      if (!/^[a-zа-яё0-9_]{2,20}$/.test(name) || pass.length < 8 || pass.length > 100)
-        return send(res, 400, { error: 'Имя: 2–20 букв и цифр. Пароль: от 8 символов.' });
+      const name = phone(b.name), pass = String(b.pass || '');
+      if (!name || pass.length < 8 || pass.length > 100)
+        return send(res, 400, { error: 'Введите номер вида +7XXXXXXXXXX и пароль от 8 символов' });
       const f = fails.get(name) || { n: 0, t: 0 };
       if (f.n >= 5 && Date.now() - f.t < 60000) return send(res, 429, { error: 'Слишком много попыток, подождите минуту' });
       if (b.register) {
         if (INVITE && b.invite !== INVITE) return send(res, 403, { error: 'Неверный код приглашения' });
-        if (has(db.users, name)) return send(res, 409, { error: 'Имя занято' });
+        if (has(db.users, name)) return send(res, 409, { error: 'Этот номер уже зарегистрирован' });
+        const nick = String(b.nick || '').trim().slice(0, 30);
+        if (!nick) return send(res, 400, { error: 'Введите ваше имя' });
         const salt = crypto.randomBytes(16).toString('hex');
-        db.users[name] = { salt, hash: hash(pass, salt) };
+        db.users[name] = { salt, hash: hash(pass, salt), nick };
       } else if (!has(db.users, name) || hash(pass, db.users[name].salt) !== db.users[name].hash) {
         fails.set(name, { n: f.n + 1, t: Date.now() });
         return send(res, 401, { error: 'Неверное имя или пароль' });
@@ -67,9 +70,9 @@ http.createServer(async (req, res) => {
       req.on('close', () => { clearInterval(ping); online.get(me).delete(res); });
       return;
     }
-    if (url.pathname === '/api/state') return send(res, 200, { me, chats: chatsOf(me), ice: ice() });
+    if (url.pathname === '/api/state') return send(res, 200, { me, chats: chatsOf(me), ice: ice(), names: Object.fromEntries([me, ...chatsOf(me).flatMap(c => c.members)].map(m => [m, db.users[m].nick || m])) });
     if (url.pathname === '/api/chat' && req.method === 'POST') {
-      const others = [...new Set((Array.isArray(b.members) ? b.members : []).map(x => String(x).trim().toLowerCase()))].filter(x => x && x !== me);
+      const others = [...new Set((Array.isArray(b.members) ? b.members : []).map(x => phone(x) || String(x).trim()))].filter(x => x && x !== me);
       const missing = others.filter(x => !has(db.users, x));
       if (!others.length || others.length > 49 || missing.length)
         return send(res, 400, { error: missing.length ? 'Нет такого пользователя: ' + missing.join(', ') : 'Укажите собеседника' });
